@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Turf Matchmaking
-// @version      1.7.3
+// @version      1.7.4
 // @description  Fast matchmaking optimized (Krunker Civilian model)
 // @author       xcape53
 // @license      MIT
@@ -39,7 +39,7 @@ SOFTWARE.
 
 (function () {
     // Prevent multiple userscript instances from handling the same input and requests.
-    const SCRIPT_VERSION = "1.7.3";
+    const SCRIPT_VERSION = "1.7.4";
     const INSTANCE_KEY = "__turfMatchmakingInstance";
     if (window[INSTANCE_KEY]) {
         console.warn("Turf Matchmaking skipped a duplicate injection.");
@@ -322,6 +322,7 @@ SOFTWARE.
         serverHunting: saved.serverHunting ?? true,
         targetHuntMaps: loadedTargetHuntMaps,
         autoSearchAfterMatch: saved.autoSearchAfterMatch ?? true,
+        autoRecoverConnectionErrors: saved.autoRecoverConnectionErrors ?? true,
         doubleXPAfterMatch: saved.doubleXPAfterMatch ?? true,
         autoClaimRewards: saved.autoClaimRewards ?? true,
         compactSearchStatus: saved.compactSearchStatus ?? true,
@@ -363,21 +364,21 @@ SOFTWARE.
         selectionPriority: ["players", "ping"].includes(saved.selectionPriority) ? saved.selectionPriority : NEW_USER_DEFAULTS.selectionPriority,
         randomizeSimilar: saved.randomizeSimilar === true,
         preferredMaps: Array.isArray(saved.preferredMaps) ? [...new Set(saved.preferredMaps.filter(map => MAPS.includes(map)))] : [],
-        gradColor1: isValidHex(saved.gradColor1) ? normalizeHexColor(saved.gradColor1) : NEW_USER_DEFAULTS.gradColor1,
-        gradColor2: isValidHex(saved.gradColor2) ? normalizeHexColor(saved.gradColor2) : NEW_USER_DEFAULTS.gradColor2,
+        gradColor1: savedHexColor(saved.gradColor1, NEW_USER_DEFAULTS.gradColor1),
+        gradColor2: savedHexColor(saved.gradColor2, NEW_USER_DEFAULTS.gradColor2),
         gradientEnabled: saved.gradientEnabled ?? NEW_USER_DEFAULTS.gradientEnabled,
         automaticUpdates: saved.automaticUpdates !== false,
-        toastColor: /^#[0-9a-f]{6}$/i.test(saved.toastColor || "") ? saved.toastColor : "#0cb800",
+        toastColor: savedHexColor(saved.toastColor, "#0cb800"),
         toastOffsetX: clampInteger(saved.toastOffsetX, 24, 0, 2000),
         toastOffsetY: clampInteger(saved.toastOffsetY, 24, 0, 2000),
         toastSeconds: clampInteger(saved.toastSeconds, NEW_USER_DEFAULTS.notificationSeconds, 0, 5),
         recoveryToastSeconds: clampInteger(saved.recoveryToastSeconds, NEW_USER_DEFAULTS.notificationSeconds, 0, 5),
         searchToastSeconds: clampInteger(saved.searchToastSeconds, NEW_USER_DEFAULTS.notificationSeconds, 0, 5),
-        recoveryToastColor: /^#[0-9a-f]{6}$/i.test(saved.recoveryToastColor || "") ? saved.recoveryToastColor : "#ff3030",
+        recoveryToastColor: savedHexColor(saved.recoveryToastColor, "#ff3030"),
         recoveryToastGap: clampInteger(saved.recoveryToastGap, 24, 0, 500),
         recoveryToastOffsetX: clampInteger(saved.recoveryToastOffsetX, INSTALL_DEFAULTS.recoveryToastOffsetX, 0, 2000),
         recoveryToastOffsetY: clampInteger(saved.recoveryToastOffsetY, INSTALL_DEFAULTS.recoveryToastOffsetY, 0, 2000),
-        searchToastColor: isValidHex(saved.searchToastColor) ? normalizeHexColor(saved.searchToastColor) : NEW_USER_DEFAULTS.searchToastColor,
+        searchToastColor: savedHexColor(saved.searchToastColor, NEW_USER_DEFAULTS.searchToastColor),
         searchToastOffsetX: clampInteger(saved.searchToastOffsetX, clampInteger(saved.toastOffsetX, 24, 0, 2000), 0, 2000),
         searchToastOffsetY: clampInteger(saved.searchToastOffsetY, INSTALL_DEFAULTS.searchToastOffsetY, 0, 2000),
         css: saved.css || "",
@@ -404,10 +405,6 @@ SOFTWARE.
 
     // An inverted player range would never match; widen it to the saved minimum.
     if (STATE.minPlayers > STATE.maxPlayers) STATE.maxPlayers = STATE.minPlayers;
-
-    if (!["match", "extensions", "settings"].includes(STATE.tab)) {
-        STATE.tab = "match";
-    }
 
     // Persist preferences without restoring transient UI and key-binding states.
     function saveState() {
@@ -469,6 +466,9 @@ SOFTWARE.
     function normalizeHexColor(color) {
         const value = String(color).trim();
         return value[0] === "#" ? value : `#${value}`;
+    }
+    function savedHexColor(value, fallback) {
+        return isValidHex(value) ? normalizeHexColor(value) : fallback;
     }
 
     function applyTheme(c1, c2) {
@@ -1065,6 +1065,32 @@ SOFTWARE.
     let matchmakerBackoffStatus = 0;
     let matchmakerBackoffLoggedAt = 0;
     let activeSearchOptions = { purpose: "normal", targetMaps: [], background: false };
+    const DEBUG_BUILD = "release-1.7.4";
+    let selectionId = 0;
+    let initiatingReason = "initial";
+    let lastClickedGameID = "";
+    let lastJoinedGameID = "";
+    let lastRecoveryReason = "";
+    let filterRevision = 0;
+    let lastFilterSignature = "";
+
+    // Deliberately exclude player lists, extension code and native client capabilities.
+    function debugFilterSnapshot() {
+        const list = value => Array.isArray(value) ? value.slice(0, 128).map(item =>
+            typeof item === "number" ? item : String(item).slice(0, 80)) : [];
+        const snapshot = {
+            regions: list(STATE.regions), modes: list(STATE.modes), maps: list(STATE.maps),
+            targetHuntMaps: list(STATE.targetHuntMaps), preferredMaps: list(STATE.preferredMaps),
+            minPlayers: Number(STATE.minPlayers), maxPlayers: Number(STATE.maxPlayers),
+            minTime: Number(STATE.minTime), maxPing: Number(STATE.maxPing),
+            avoidCloseToFull: Boolean(STATE.filterAvoidCloseToFull), avoidPastLobbies: Boolean(STATE.filterAvoidPastLobbies),
+            pastLobbyCount: Number(STATE.pastLobbyCount), selectionPriority: String(STATE.selectionPriority).slice(0, 40),
+            priorityMode: String(STATE.priorityMode).slice(0, 40)
+        };
+        const signature = JSON.stringify(snapshot);
+        if (signature !== lastFilterSignature) { lastFilterSignature = signature; filterRevision += 1; }
+        return snapshot;
+    }
 
     const MATCHMAKER_CONFIG = {
         requestTimeoutMs: 5000,
@@ -1091,20 +1117,78 @@ SOFTWARE.
     const JOIN_RECOVERY_KEY = "turf_mm_join_recovery";
     const REJECTED_LOBBY_MS = 60000;
     const JOIN_RECOVERY_TTL_MS = 30 * 60 * 1000;
+    const MANUAL_ACQUISITION_KEY = "turf_mm_manual_acquisition";
+    let manualAcquisitionRun = null;
     const RECENT_LOBBIES_KEY = "turf_mm_recent_lobbies";
     const TARGET_HUNT_SESSION_KEY = "turf_mm_target_hunt_session";
     const TARGET_HUNT_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
+
+    // null outside a lobby, like URLSearchParams.get.
+    function readCurrentGameID() {
+        return new URLSearchParams(window.location.search).get("game");
+    }
+
+    // This session-only lineage exempts failed joins from OFF, never from player or lobby filters.
+    // Each navigation/retry phase has a fixed deadline; a live scan is owned by its current run instead.
+    function retireManualAcquisition() {
+        sessionStorage.removeItem(MANUAL_ACQUISITION_KEY);
+        manualAcquisitionRun = null;
+        activeSearchOptions = normalizeSearchOptions({ ...activeSearchOptions, acquisitionId: "", manual: false });
+        if (playerPolicy.suspended?.acquisitionId) playerPolicy.suspended = null;
+    }
+
+    function hasManualAcquisition(options = activeSearchOptions) {
+        try {
+            const state = JSON.parse(sessionStorage.getItem(MANUAL_ACQUISITION_KEY) || "null");
+            // An old callback cannot retire a newer manual search's lineage.
+            if (!state || !options?.acquisitionId || options.acquisitionId !== state.id) return false;
+            const current = readCurrentGameID() || "";
+            const age = Date.now() - Number(state.createdAt);
+            const liveScan = manualAcquisitionRun?.id === state.id
+                && manualAcquisitionRun.runId === searchRunId && !searchCanceled
+                && activeSearchOptions.acquisitionId === state.id
+                && ((state.phase === "scan" && state.gameID === current)
+                    || (state.phase === "temporary" && temporaryLobbyNavigationAt === TEMPORARY_LOBBY_TAKEN_OVER
+                        && state.sourceGameID === current));
+            let valid = Number.isFinite(age) && age >= 0 && (age <= JOIN_MARKER_TTL_MS || liveScan);
+            if (valid && state.phase === "scan") valid = liveScan;
+            else if (valid && state.phase === "selected") {
+                const marker = JSON.parse(sessionStorage.getItem(JOIN_MARKER_KEY) || "null");
+                const markerAge = Date.now() - Number(marker?.createdAt);
+                valid = marker?.searchOptions?.acquisitionId === state.id && marker.gameID === state.gameID
+                    && Number.isFinite(markerAge) && markerAge >= 0 && markerAge <= JOIN_MARKER_TTL_MS
+                    && (current === state.gameID || (pendingJoinGameID === state.gameID && current === state.sourceGameID));
+            } else if (valid && ["retry", "held", "temporary"].includes(state.phase)) {
+                const recovery = readJoinRecovery();
+                valid = recovery?.options.acquisitionId === state.id;
+                if (state.phase !== "temporary") valid = valid && (state.phase === "held" || !recovery.temporary)
+                    && current === state.gameID;
+                else valid = valid && recovery.temporary && recovery.origin?.gameID === state.sourceGameID
+                    && recovery.origin?.destination === state.gameID && recovery.origin?.handoff === state.handoff
+                    && (state.gameID ? current === state.gameID || (temporaryLobbyNavigationAt && current === state.sourceGameID)
+                        : state.handoff === "native");
+            } else valid = false;
+            if (!valid) retireManualAcquisition();
+            return valid;
+        } catch { retireManualAcquisition(); return false; }
+    }
+
+    function advanceManualAcquisition(options, phase, gameID, origin = null) {
+        if (!hasManualAcquisition(options)) return false;
+        return writeSessionJSON(MANUAL_ACQUISITION_KEY, { id: options.acquisitionId, phase, gameID,
+            createdAt: Date.now(), sourceGameID: origin?.gameID || readCurrentGameID() || "",
+            ...(origin ? { handoff: origin.handoff } : {}) });
+    }
+
+    function ownManualAcquisitionScan(options, runId) {
+        if (!options.acquisitionId) return;
+        manualAcquisitionRun = { id: options.acquisitionId, runId };
+    }
 
     // Keep target-map searches limited to the dedicated Turf Wars map selection.
     function getTargetHuntMaps() {
         if (!STATE.serverHunting) return [];
         return sanitizeTargetHuntMaps(STATE.targetHuntMaps);
-    }
-
-    function getTargetHuntStatusLabel(prefix, maps = activeSearchOptions.targetMaps) {
-        const targetMaps = sanitizeTargetHuntMaps(maps);
-        if (targetMaps.length === 1) return `${prefix} ${targetMaps[0].toUpperCase()}`;
-        return `${prefix} ${targetMaps.length} TARGET MAPS`;
     }
 
     function normalizeSearchOptions(options = {}) {
@@ -1114,15 +1198,20 @@ SOFTWARE.
             ? sanitizeTargetHuntMaps(options.targetMaps).filter(map => selectedTargetMaps.includes(map))
             : selectedTargetMaps;
         const targetMaps = requestedPurpose === "target" ? requestedTargetMaps : [];
-        if (requestedPurpose === "target" && targetMaps.length) {
+        // An emptied target pool stays a target search; it must never gain normal-map authority.
+        if (requestedPurpose === "target") {
             return { purpose: "target", targetMaps, background: options.background !== false, ...(options.manual ? { manual: true } : {}),
-                ...(options.recovery ? { recovery: true } : {}) };
+                ...(options.acquisitionId ? { acquisitionId: options.acquisitionId } : {}),
+                ...(options.recovery ? { recovery: true } : {}),
+                ...(options.connectionErrorRecovery ? { connectionErrorRecovery: true } : {}) };
         }
         return {
             purpose: requestedPurpose === "fallback" ? "fallback" : "normal",
             targetMaps: [],
             ...(options.manual ? { manual: true } : {}),
+            ...(options.acquisitionId ? { acquisitionId: options.acquisitionId } : {}),
             ...(options.recovery ? { recovery: true } : {}),
+            ...(options.connectionErrorRecovery ? { connectionErrorRecovery: true } : {}),
             ...(options.lowPlayerGuard ? { lowPlayerGuard: true } : {}),
             background: options.background === true
         };
@@ -1146,7 +1235,7 @@ SOFTWARE.
     }
 
     function getValidTargetHuntSession() {
-        const currentGameID = new URLSearchParams(window.location.search).get("game");
+        const currentGameID = readCurrentGameID();
         const targetMaps = getTargetHuntMaps();
         try {
             const session = JSON.parse(sessionStorage.getItem(TARGET_HUNT_SESSION_KEY) || "null");
@@ -1196,17 +1285,25 @@ SOFTWARE.
         }
     }
 
+    // A full storage only loses this history; it must never stop the join that records it.
+    function writeRecentLobbies(recent) {
+        try {
+            localStorage.setItem(RECENT_LOBBIES_KEY, JSON.stringify(recent));
+        } catch (error) {
+            console.warn("Turf Matchmaking could not store recent lobbies.", error);
+        }
+    }
+
     function trimRecentLobbies() {
         const limit = Math.min(10, Math.max(1, Number(STATE.pastLobbyCount) || 3));
         const recent = readRecentLobbies().slice(0, limit);
-        localStorage.setItem(RECENT_LOBBIES_KEY, JSON.stringify(recent));
+        writeRecentLobbies(recent);
         return recent;
     }
 
     function rememberRecentLobby(gameID) {
         if (typeof gameID !== "string" || !gameID.includes(":")) return readRecentLobbies();
-        const recent = [gameID, ...readRecentLobbies().filter(id => id !== gameID)];
-        localStorage.setItem(RECENT_LOBBIES_KEY, JSON.stringify(recent));
+        writeRecentLobbies([gameID, ...readRecentLobbies().filter(id => id !== gameID)]);
         return trimRecentLobbies();
     }
 
@@ -1338,12 +1435,14 @@ SOFTWARE.
     }
 
     function isSearchActive(runId) {
-        return !searchCanceled && runId === searchRunId;
+        if (searchCanceled || runId !== searchRunId) return false;
+        return !((activeSearchOptions.connectionErrorRecovery || connectionErrorPausesAutomation(activeSearchOptions))
+            && pauseConnectionErrorRecovery("error-search", activeSearchOptions));
     }
 
     // Cancellation shares the global input guard; no second keyboard listener races with Search.
     function handleHUDKeys(e, eventCode) {
-        if (document.pointerLockElement || !overlay.isConnected) return;
+        if (document.pointerLockElement || !overlay.classList.contains("searching")) return;
         const isCancelKey = eventCode === STATE.cancelKeybind || eventCode === "Escape";
         if (isCancelKey) {
             stopHandledKey(e);
@@ -1353,8 +1452,12 @@ SOFTWARE.
     }
 
     function cancelMatchmaking() {
+        emitDiagnostic("search-cancel", { reason: "cancel", markerAge: joinMarkerAge() });
+        retireManualAcquisition();
         playerPolicy.suspended = null;
         clearPendingSearchHotkey();
+        targetHuntCanceledForGameID = readCurrentGameID() || "";
+        invalidateTargetHuntWork();
         sessionStorage.removeItem(JOIN_RECOVERY_KEY);
         clearJoinMarker();
         clearTimeout(pendingRelaunchTimer);
@@ -1370,7 +1473,10 @@ SOFTWARE.
     }
 
     // Stop a background target hunt without opening the server browser or playing cancel feedback.
-    function replaceActiveSearch() {
+    function replaceActiveSearch(reason = "search-replaced") {
+        if (!["temporary-lobby-handoff", "player-policy-hold"].includes(reason)) retireManualAcquisition();
+        invalidateTargetHuntWork();
+        emitDiagnostic("search-cancel", { reason: String(reason).slice(0, 80), markerAge: joinMarkerAge() });
         searchCanceled = true;
         searchRunId += 1;
         stopMatchmakerWork();
@@ -1449,10 +1555,7 @@ SOFTWARE.
         overlay.classList.add("searching");
         searchContainer.classList.remove("hunting");
         searchContainer.classList.add("scanning");
-        const backgroundTargetHunt = searchOptions.purpose === "target" && searchOptions.background;
-        searchStatus.textContent = backgroundTargetHunt
-            ? `${getTargetHuntStatusLabel("SCANNING")}...`
-            : "SCANNING LOBBIES...";
+        searchStatus.textContent = "SCANNING LOBBIES...";
         searchFeed.innerHTML = "";
         searchFeed.style.maxHeight = "";
         searchCounter.textContent = "";
@@ -1503,9 +1606,16 @@ SOFTWARE.
             if (!state || !Number.isFinite(age) || age < 0 || age > JOIN_RECOVERY_TTL_MS) return null;
             return {
                 updatedAt: state.updatedAt,
+                owner: state.options?.connectionErrorRecovery || state.owner === "connection-error" ? "connection-error"
+                    : state.owner === "independent" ? "independent" : "legacy",
+                origin: state.origin && typeof state.origin === "object" ? {
+                    gameID: safeDiagnosticGameID(state.origin.gameID),
+                    destination: safeDiagnosticGameID(state.origin.destination),
+                    handoff: ["native", "candidate", "local"].includes(state.origin.handoff) ? state.origin.handoff : "local"
+                } : null,
                 fullCount: clampInteger(state.fullCount, 0, 0, 5),
                 temporary: state.temporary === true,
-                options: normalizeSearchOptions(state.options || {}),
+                options: normalizeSearchOptions({ ...(state.options || {}), manual: false }),
                 rejected: Array.isArray(state.rejected) ? state.rejected.filter(item =>
                     typeof item?.id === "string" && Number.isFinite(item.until) && item.until > Date.now()
                 ).slice(-32) : []
@@ -1514,12 +1624,17 @@ SOFTWARE.
     }
 
     function saveJoinRecovery(state) {
-        return writeSessionJSON(JOIN_RECOVERY_KEY, { ...state, updatedAt: Date.now() });
+        const current = readCurrentGameID() || "";
+        const origin = state.origin || (state.temporary ? {gameID: current, destination: current, handoff: "local"} : null);
+        const owner = state.options?.connectionErrorRecovery ? "connection-error"
+            : state.owner === "legacy" ? "legacy" : "independent";
+        return writeSessionJSON(JOIN_RECOVERY_KEY, { ...state, owner, origin, updatedAt: Date.now() });
     }
 
     // Keep the outgoing document from consuming the destination's join marker.
     let pendingJoinGameID = "";
     function setJoinMarker(gameID) {
+        advanceManualAcquisition(activeSearchOptions, "selected", gameID);
         pendingJoinGameID = gameID;
         const recovery = readJoinRecovery() || { fullCount: 0, rejected: [] };
         saveJoinRecovery({ ...recovery, temporary: false, options: activeSearchOptions });
@@ -1543,7 +1658,36 @@ SOFTWARE.
     function emitDiagnostic(event, details = {}) {
         const sink = window.__turfDiagnostics;
         if (typeof sink !== "function") return;
-        try { sink(event, { version: SCRIPT_VERSION, ...details }); } catch (_) { /* Diagnostics never affect matchmaking. */ }
+        try {
+            const filterSnapshot = debugFilterSnapshot();
+            sink(event, boundDiagnosticValue({ version: SCRIPT_VERSION, build: DEBUG_BUILD, initiatingReason,
+                runId: searchRunId, selectionId, filterRevision, filterSnapshot, autoRecoverConnectionErrors: Boolean(STATE.autoRecoverConnectionErrors), ...details }));
+        } catch (_) { /* Diagnostics never affect matchmaking. */ }
+    }
+
+    // Keep the helper boundary plain and bounded even when a network record contains unexpected strings.
+    function boundDiagnosticValue(value, depth = 0) {
+        if (value === null || typeof value === "boolean") return value;
+        if (typeof value === "number") return Number.isFinite(value) ? value : null;
+        if (typeof value === "string") return value.slice(0, 160);
+        if (depth >= 4) return null;
+        if (Array.isArray(value)) return value.slice(0, 128).map(item => boundDiagnosticValue(item, depth + 1));
+        if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).slice(0, 40)
+            .map(([key, item]) => [key, boundDiagnosticValue(item, depth + 1)]));
+        return null;
+    }
+
+    function safeDiagnosticGameID(value) {
+        return typeof value === "string" && value.length <= 128 && /^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(value) ? value : "";
+    }
+
+    function joinMarkerAge() {
+        try {
+            const marker = JSON.parse(sessionStorage.getItem(JOIN_MARKER_KEY) || "null");
+            const current = readCurrentGameID();
+            const age = Date.now() - Number(marker?.createdAt);
+            return marker?.gameID === current && Number.isFinite(age) && age >= 0 && age <= JOIN_MARKER_TTL_MS ? age : null;
+        } catch { return null; }
     }
 
     function describeMapFilter(options = activeSearchOptions) {
@@ -1593,7 +1737,7 @@ SOFTWARE.
     }
 
     function getValidJoinMarker() {
-        const currentGameID = new URLSearchParams(window.location.search).get("game");
+        const currentGameID = readCurrentGameID();
         try {
             const raw = sessionStorage.getItem(JOIN_MARKER_KEY);
             if (!raw) {
@@ -1604,11 +1748,13 @@ SOFTWARE.
             if (marker?.gameID === pendingJoinGameID && marker.gameID !== currentGameID) return null;
             const age = Date.now() - Number(marker?.createdAt);
             if (!currentGameID || marker?.gameID !== currentGameID || !Number.isFinite(age) || age < 0 || age > JOIN_MARKER_TTL_MS) {
+                retireManualAcquisition();
                 clearJoinMarker();
                 return null;
             }
             return marker;
         } catch (error) {
+            retireManualAcquisition();
             clearJoinMarker();
             return null;
         }
@@ -1971,6 +2117,8 @@ SOFTWARE.
         if (alt && isElementActuallyVisible(alt)) {
             const rows = [...alt.querySelectorAll('tr')].filter(row => row.querySelector('.pListName'));
             const headerCount = Number(getEl('playerSearchH')?.textContent.match(/\[(\d+)\]/)?.[1]);
+            const localCount = readLocalForcedPlayerCount();
+            if (localCount !== null && localCount !== headerCount) return null;
             const self = rows.filter(row => row.querySelector('.pListActions') && !row.querySelector('.pListActions')?.children.length);
             const names = rows.map(readAltRowName);
             // A filtered or partial Alt list cannot prove that a whitelist player left.
@@ -2007,13 +2155,14 @@ SOFTWARE.
     function suspendPlayerPolicySearch() {
         if (overlay.classList.contains("searching") && playerPolicyBlocks(activeSearchOptions)) {
             playerPolicy.suspended = { ...activeSearchOptions };
-            replaceActiveSearch();
+            advanceManualAcquisition(activeSearchOptions, "held", readCurrentGameID() || "");
+            replaceActiveSearch("player-policy-hold");
             showRecoveryToast(playerPolicy.held ? "WHITELIST PLAYER PRESENT" : "WAITING FOR PLAYER LIST");
         }
     }
 
     function updatePlayerPolicy(force = false) {
-        const game = new URLSearchParams(window.location.search).get("game");
+        const game = readCurrentGameID();
         if (game !== playerPolicy.game) {
             playerPolicy = { game, checkedAt: 0, held: false, known: false, absentSince: null, blackFired: false, suspended: null,
                 boundary: playerPolicy.root ? { root: playerPolicy.root, signature: playerPolicy.signature } : null, signature: null, root: null };
@@ -2294,15 +2443,20 @@ SOFTWARE.
     }
 
     function buildFilterContext(searchOptions = activeSearchOptions) {
-        const targetMaps = searchOptions?.purpose === "target"
-            ? sanitizeTargetHuntMaps(searchOptions.targetMaps)
+        const filterSnapshot = debugFilterSnapshot();
+        const targetSearch = searchOptions?.purpose === "target";
+        const selectedTargets = getTargetHuntMaps();
+        const targetMaps = targetSearch
+            ? sanitizeTargetHuntMaps(searchOptions.targetMaps).filter(map => selectedTargets.includes(map))
             : [];
         return {
+            filterRevision,
+            filterSnapshot,
             regions: STATE.regions.length ? new Set(STATE.regions) : null,
             modes: STATE.modes.length
                 ? new Set(STATE.modes.map(mode => typeof mode === "number" ? `#${mode}` : normalizeFilterText(mode)))
                 : null,
-            maps: targetMaps.length
+            maps: targetSearch
                 ? new Set(targetMaps.map(normalizeMapName))
                 : (STATE.maps.length ? new Set(STATE.maps.map(normalizeMapName)) : null),
             minPlayers: Number(STATE.minPlayers),
@@ -2317,7 +2471,7 @@ SOFTWARE.
             preferredMaps: (STATE.preferredMaps || []).map(normalizeMapName),
             selectionPriority: STATE.selectionPriority,
             rejectedLobbies: new Map((readJoinRecovery()?.rejected || []).map(item => [item.id, item.until])),
-            currentGameId: new URLSearchParams(window.location.search).get("game")
+            currentGameId: readCurrentGameID()
         };
     }
 
@@ -2645,9 +2799,7 @@ SOFTWARE.
         searchContainer.classList.remove("scanning");
         searchContainer.classList.add("hunting");
         applySearchHUDPresentation();
-        searchStatus.textContent = activeSearchOptions.purpose === "target"
-            ? getTargetHuntStatusLabel("HUNTING")
-            : "HUNTING";
+        searchStatus.textContent = "HUNTING";
         searchCounter.textContent = "";
         searchFeed.innerHTML = "";
         for (const game of candidates.slice(0, MATCHMAKER_CONFIG.liveCandidateCount)) {
@@ -2697,9 +2849,12 @@ SOFTWARE.
             entry.style.borderColor = "rgba(255,255,255,0.05)";
         };
         entry.onclick = async () => {
+            if (!isSearchActive(runId)) return;
             window.playSelect?.();
-            const ordered = [game, ...candidates.filter(candidate => candidate.gameID !== game.gameID)];
-            await joinFirstValidCandidate(ordered, pings, filters, runId);
+            const owner = ++selectionId;
+            lastClickedGameID = safeDiagnosticGameID(game.gameID);
+            emitDiagnostic("selection", { clickedGameID: safeDiagnosticGameID(game.gameID) });
+            await joinFirstValidCandidate([game], pings, buildFilterContext(), runId, false, owner, game.gameID);
         };
         return entry;
     }
@@ -2769,42 +2924,55 @@ SOFTWARE.
     }
 
     // Revalidate candidates immediately before navigation and preserve fallbacks.
-    async function validateCandidateForJoin(game, pings, filters, runId) {
+    async function validateCandidateForJoin(game, pings, filters, runId, owner, clickedGameID) {
         const fresh = await hydrateCandidate(game, runId);
-        if (!fresh || fresh.validationUnavailable) return null;
-        if (!passesHardFilters(fresh, filters)) return null;
-        if (softFilterFailures(fresh, pings, filters).length) return null;
+        // Preferences can change while game-info is in flight. The final decision uses current values.
+        const currentFilters = buildFilterContext();
+        const category = !fresh || fresh.validationUnavailable ? "validation-unavailable"
+            : !passesHardFilters(fresh, currentFilters) ? "hard-filter"
+            : softFilterFailures(fresh, pings, currentFilters).length ? "soft-filter" : "";
+        if (category) {
+            emitDiagnostic("candidate-rejected", { gameID: safeDiagnosticGameID(game.gameID), category,
+                runId, selectionId: owner, clickedGameID: safeDiagnosticGameID(clickedGameID),
+                filterRevision: currentFilters.filterRevision, filterSnapshot: currentFilters.filterSnapshot });
+            return null;
+        }
         return fresh;
     }
 
-    async function joinFirstValidCandidate(candidates, pings, filters, runId, rescanOnExhaustion = true) {
+    async function joinFirstValidCandidate(candidates, pings, filters, runId, rescanOnExhaustion = true, owner = ++selectionId, clickedGameID = "") {
         if (cancelProtectedLowPlayerSearch()) return false;
         updatePlayerPolicy(true);
         if (playerPolicyBlocks(activeSearchOptions)) return false;
-        if (!isSearchActive(runId)) return false;
+        if (!isSearchActive(runId) || owner !== selectionId) return false;
+        filters = buildFilterContext();
         // Stop background refreshes before final join validation.
         stopMatchmakerWork();
         const unique = [...new Map(candidates.map(game => [game.gameID, game])).values()]
-            .filter(game => passesHardFilters(game, filters))
             .slice(0, MATCHMAKER_CONFIG.finalValidationCount);
         // Start final checks together while preserving ranked selection order.
         const validations = unique.map(candidate =>
-            validateCandidateForJoin(candidate, pings, filters, runId)
+            validateCandidateForJoin(candidate, pings, filters, runId, owner, clickedGameID)
         );
         for (let index = 0; index < unique.length; index += 1) {
-            if (!isSearchActive(runId)) return false;
+            if (!isSearchActive(runId) || owner !== selectionId) return false;
             const fresh = await validations[index];
             if (cancelProtectedLowPlayerSearch()) return false;
             updatePlayerPolicy(true);
             if (playerPolicyBlocks(activeSearchOptions)) return false;
-            if (!isSearchActive(runId)) return false;
+            if (!isSearchActive(runId) || owner !== selectionId) return false;
             if (!fresh) continue;
+            const currentFilters = buildFilterContext();
+            if (!isFreshCandidateMatch(fresh, pings, currentFilters)) continue;
             storeCandidateQueue(unique.slice(index + 1), pings);
             const notification = queueConnectionToast(fresh, pings);
             rememberRecentLobby(fresh.gameID);
             storeTargetHuntSession(fresh, activeSearchOptions.purpose);
             setJoinMarker(fresh.gameID);
+            lastJoinedGameID = safeDiagnosticGameID(fresh.gameID);
             emitDiagnostic("join", { path: "search", gameID: fresh.gameID, map: fresh.map, listMap: unique[index].map,
+                clickedGameID: safeDiagnosticGameID(clickedGameID), joinedGameID: safeDiagnosticGameID(fresh.gameID),
+                filterRevision: currentFilters.filterRevision, filterSnapshot: currentFilters.filterSnapshot,
                 mode: fresh.gamemode, players: fresh.playerCount, timeLeft: fresh.remainingTime, ...describeMapFilter() });
             searchCanceled = true;
             searchRunId += 1;
@@ -2815,10 +2983,14 @@ SOFTWARE.
             return true;
         }
 
-        if (rescanOnExhaustion && isSearchActive(runId)) {
+        if (rescanOnExhaustion && isSearchActive(runId) && owner === selectionId) {
             searchStatus.textContent = "LOBBY CHANGED - CONTINUING HUNT";
             searchCounter.textContent = "The selected lobby no longer matches your filters";
             triggerMatchmaker("candidate-changed", activeSearchOptions);
+        } else if (clickedGameID && isSearchActive(runId) && owner === selectionId) {
+            searchStatus.textContent = "SELECTED LOBBY UNAVAILABLE";
+            searchCounter.textContent = "Choose another lobby or start a new search";
+            emitDiagnostic("selection-unavailable", { clickedGameID: safeDiagnosticGameID(clickedGameID) });
         }
         return false;
     }
@@ -2909,30 +3081,63 @@ SOFTWARE.
 
     // Run the complete scan, hunt, retry, and backend-cooldown workflow.
     async function triggerMatchmaker(reason = "direct", searchOptions = null) {
-        const manual = ["direct", "find-button", "hotkey"].includes(reason) || String(reason).startsWith("hotkey-");
-        const requestedOptions = manual ? { ...(searchOptions || {}), manual: true } : (searchOptions || {});
+        const explicitManual = ["direct", "find-button", "hotkey"].includes(reason) || String(reason).startsWith("hotkey-");
+        const manualContinuation = ["candidate-changed", "live-refresh-invalidated"].includes(reason)
+            && searchOptions === activeSearchOptions && activeSearchOptions.manual && !searchCanceled;
+        const manual = explicitManual || manualContinuation;
+        const requestedOptions = { ...(searchOptions || {}), manual,
+            ...(explicitManual ? { connectionErrorRecovery: false, recovery: false, acquisitionId: "" } : {}) };
+        const acquisitionContinuation = !explicitManual && ["candidate-changed", "live-refresh-invalidated", "temporary-lobby-ready",
+            "temporary-lobby-unsaved", "force-player-count", "whitelist-released"].includes(reason)
+            && hasManualAcquisition(requestedOptions);
+        if (!explicitManual && !acquisitionContinuation) requestedOptions.acquisitionId = "";
+        if ((requestedOptions.connectionErrorRecovery || connectionErrorPausesAutomation(requestedOptions))
+            && pauseConnectionErrorRecovery("error-search", requestedOptions)) return;
         if (!manual && playerPolicyBlocks(requestedOptions)) return;
+        if (!acquisitionContinuation) retireManualAcquisition();
         clearPendingSearchHotkey();
+        invalidateTargetHuntWork();
+        if (explicitManual) {
+            targetHuntCanceledForGameID = "";
+            targetHuntStartedForGameID = "";
+        }
+        initiatingReason = String(reason).slice(0, 80);
         recordRuntimeAction("search-start", reason);
         // Explicit searches supersede any pending recovery navigation.
         if (["direct", "find-button", "hotkey", "match-ended", "low-player-count"].includes(reason) || String(reason).startsWith("hotkey-")) {
             const previous = readJoinRecovery();
-            if (previous) saveJoinRecovery({ ...previous, temporary: false, fullCount: 0 });
+            if (previous?.options.connectionErrorRecovery) sessionStorage.removeItem(JOIN_RECOVERY_KEY);
+            else if (previous) saveJoinRecovery({ ...previous, temporary: false, fullCount: 0 });
             clearJoinMarker();
             // This page now owns a new search, so its own errors must be handled again.
             temporaryLobbyNavigationAt = 0;
         }
         sessionStorage.removeItem(JOIN_QUEUE_KEY);
         stopMatchmakerWork();
+        if (explicitManual) {
+            requestedOptions.acquisitionId = [...window.crypto.getRandomValues(new Uint32Array(4))]
+                .map(value => value.toString(16).padStart(8, "0")).join("");
+            writeSessionJSON(MANUAL_ACQUISITION_KEY, { id: requestedOptions.acquisitionId, phase: "scan",
+                gameID: readCurrentGameID() || "", createdAt: Date.now() });
+        } else if (acquisitionContinuation) {
+            // A late native navigation must still find its temporary lineage after this page takes over.
+            if (!(reason === "temporary-lobby-ready" && temporaryLobbyNavigationAt === TEMPORARY_LOBBY_TAKEN_OVER
+                && readJoinRecovery()?.temporary)) {
+                advanceManualAcquisition(requestedOptions, "scan", readCurrentGameID() || "");
+            }
+        }
         activeSearchOptions = normalizeSearchOptions(requestedOptions);
         searchCanceled = false;
         searchRunId += 1;
         const runId = searchRunId;
+        ownManualAcquisitionScan(activeSearchOptions, runId);
+        emitDiagnostic("search-start", { reason: initiatingReason });
         showSearchHUD(activeSearchOptions);
-        const filters = buildFilterContext(activeSearchOptions);
+        let filters = buildFilterContext(activeSearchOptions);
         let retryDelay = 2000;
 
         while (isSearchActive(runId)) {
+            filters = buildFilterContext(activeSearchOptions);
             if (Date.now() < matchmakerBackoffUntil) {
                 showMatchmakerBackoff();
                 const cooldownRemaining = Math.max(250, matchmakerBackoffUntil - Date.now());
@@ -2942,9 +3147,7 @@ SOFTWARE.
             try {
                 searchContainer.classList.remove("hunting");
                 searchContainer.classList.add("scanning");
-                searchStatus.textContent = activeSearchOptions.purpose === "target"
-                    ? `${getTargetHuntStatusLabel("SCANNING")}...`
-                    : "SCANNING LOBBIES...";
+                searchStatus.textContent = "SCANNING LOBBIES...";
                 searchFeed.innerHTML = "";
                 searchFeed.style.maxHeight = "";
                 searchCounter.textContent = "";
@@ -3094,6 +3297,7 @@ SOFTWARE.
         toggle_filter_avoid_past: "filterAvoidPastLobbies",
         toggle_server_hunting: "serverHunting",
         toggle_auto_search_after_match: "autoSearchAfterMatch",
+        toggle_auto_recover_connection_errors: "autoRecoverConnectionErrors",
         toggle_double_xp_after_match: "doubleXPAfterMatch",
         toggle_auto_claim_rewards: "autoClaimRewards",
         toggle_compact_search_status: "compactSearchStatus",
@@ -3106,6 +3310,7 @@ SOFTWARE.
         toggle_automatic_updates: "automaticUpdates"
     };
     const TOGGLE_EFFECTS = {
+        autoRecoverConnectionErrors: () => { if (!STATE.autoRecoverConnectionErrors) pauseConnectionErrorRecovery("setting-disabled"); else connectionRecoveryPauseNotified = false; },
         playerWhitelistEnabled: () => { updatePlayerPolicy(true); },
         playerBlacklistEnabled: () => { playerPolicy.blackFired = false; updatePlayerPolicy(true); },
         lowPlayerCountEnabled: () => { lowPlayerMonitor = null; },
@@ -3266,7 +3471,7 @@ SOFTWARE.
         if (target.id === "reset_search_toast_btn") {
             STATE.searchToastSeconds = NEW_USER_DEFAULTS.notificationSeconds;
             STATE.searchToastColor = NEW_USER_DEFAULTS.searchToastColor;
-            STATE.searchToastOffsetX = 24;
+            STATE.searchToastOffsetX = INSTALL_DEFAULTS.searchToastOffsetX;
             STATE.searchToastOffsetY = INSTALL_DEFAULTS.searchToastOffsetY;
             refreshSearchNotification();
             saveState(); render(); return;
@@ -3274,8 +3479,8 @@ SOFTWARE.
         if (target.id === "reset_toast_btn") {
             STATE.toastSeconds = NEW_USER_DEFAULTS.notificationSeconds;
             STATE.toastColor = "#0cb800";
-            STATE.toastOffsetX = 24;
-            STATE.toastOffsetY = 24;
+            STATE.toastOffsetX = INSTALL_DEFAULTS.toastOffsetX;
+            STATE.toastOffsetY = INSTALL_DEFAULTS.toastOffsetY;
             const activeConnectionToast = document.getElementById("turfConnectionToast");
             if (activeConnectionToast) applyConnectionToastAppearance(activeConnectionToast);
             const activeRecoveryToast = document.getElementById("turfMatchmakerRecoveryToast");
@@ -3343,10 +3548,9 @@ SOFTWARE.
                 ui.querySelector('#l_lowProtectGrace').textContent = value;
                 return;
             }
-            const val = key === "lowProtectKdrMin" ? Math.max(0.1, Math.min(20, Number(target.value) || 0.1))
-                : key === "lowPlayerWaitSeconds" ? clampInteger(target.value, 15, 5, 60) : parseInt(target.value);
+            const val = key === "lowPlayerWaitSeconds" ? clampInteger(target.value, 15, 5, 60) : parseInt(target.value);
             STATE[key] = val;
-            if (key === "lowPlayerMinimum" || key === "lowPlayerWaitSeconds" || key.startsWith('lowProtect')) lowPlayerMonitor = null;
+            if (key === "lowPlayerMinimum" || key === "lowPlayerWaitSeconds") lowPlayerMonitor = null;
             const label = ui.querySelector(`#l_${key}`);
             if (label) label.textContent = val;
             // Dragging one end of the player range past the other moves both ends together.
@@ -3628,7 +3832,7 @@ SOFTWARE.
             ["requirements", "LOBBY REQUIREMENTS", ["filter_label_min_players", "filter_input_min_players", "filter_label_max_players", "filter_input_max_players", "filter_label_min_time", "filter_input_min_time", "filter_label_max_ping", "filter_input_max_ping"]],
             ["selection", "LOBBY SELECTION", ["filter_row_autojoin", "filter_row_selection_priority", "filter_row_randomize", "filter_group_preferred_maps", "filter_row_priority_mode", "filter_row_avoid_full", "filter_group_avoid_past"]],
             ["hunting", "HUNTING", ["filter_row_server_hunting", "filter_row_target_map_hunting"]],
-            ["after_match", "AFTER MATCH", ["filter_row_double_xp", "filter_row_claim_rewards", "filter_row_auto_search"]],
+            ["after_match", "AFTER MATCH", ["filter_row_double_xp", "filter_row_claim_rewards", "filter_row_auto_search", "filter_row_auto_recover_connection_errors"]],
             ["interface", "INTERFACE", ["filter_row_compact_status"]]
         ];
         const categories = categoryDefinitions.map(([key, title, ids]) => {
@@ -3889,6 +4093,13 @@ SOFTWARE.
                             </div>
                             ${toggleButton("toggle_auto_search_after_match", STATE.autoSearchAfterMatch, { fixed: true })}
                         </div>
+                        <div id="filter_row_auto_recover_connection_errors" style="display:flex; justify-content:space-between; align-items:center; gap:16px;">
+                            <div>
+                                <div style="font-size:12px; font-weight:bold; color:#b1b1b1; letter-spacing:0.5px;">AUTO RECOVER CONNECTION ERRORS</div>
+                                <div style="font-size:9px; color:#787878; line-height:1.45; margin-top:5px;">OFF pauses idle Lost Connection. Manual searches keep retrying failed joins.</div>
+                            </div>
+                            ${toggleButton("toggle_auto_recover_connection_errors", STATE.autoRecoverConnectionErrors, { fixed: true })}
+                        </div>
                         <div id="filter_row_double_xp" style="display:flex; justify-content:space-between; align-items:center; gap:16px;">
                             <div>
                                 <div style="font-size:12px; font-weight:bold; color:#b1b1b1; letter-spacing:0.5px;">DOUBLE XP</div>
@@ -4026,7 +4237,6 @@ SOFTWARE.
         if (STATE.tab === "match") mergeMatchFilterBoxes();
         const nextContentArea = ui.querySelector("#scroll_area");
         if (nextContentArea) nextContentArea.scrollTop = STATE.scrollPos;
-        ui.querySelector("#close_btn").onclick = () => toggleUI(false);
     }
 
     // Read a local extension file and apply its text after persisting it.
@@ -4109,8 +4319,7 @@ SOFTWARE.
     }
 
     const DOUBLE_PRESS_SEARCH_WINDOW_MS = 1500;
-    // Held keys refresh on every auto-repeat; a lost keyup expires instead of blocking the key forever.
-    const HELD_HOTKEY_TIMEOUT_MS = 1500;
+    // Only a trusted release clears a held key, including after focus loss or a host repeat gap.
     const heldHotkeys = new Map();
     let inputComposing = false;
     let pendingSearchHotkeyCode = "";
@@ -4183,7 +4392,7 @@ SOFTWARE.
         // Do not trust the host's repeat flag alone: some embedded clients omit it.
         const now = Date.now();
         const heldSince = heldHotkeys.get(eventCode);
-        if (e.repeat || (heldSince !== undefined && now - heldSince < HELD_HOTKEY_TIMEOUT_MS)) {
+        if (e.repeat || heldSince !== undefined) {
             heldHotkeys.set(eventCode, now);
             if (isInputContextActive() && !hasShortcutModifiers(e) && !isEditableTarget(e.target, e)) stopHandledKey(e);
             recordRuntimeAction("input-blocked", "held-key");
@@ -4243,7 +4452,7 @@ SOFTWARE.
         if (STATE.keybind && eventCode === STATE.keybind) {
             stopHandledKey(e);
             if (searchIsActive && activeSearchOptions.purpose !== "target") return;
-            if (searchIsActive) replaceActiveSearch();
+            if (searchIsActive) replaceActiveSearch("manual-hotkey");
             requestSearchFromHotkey("hotkey");
         }
     }
@@ -4278,6 +4487,13 @@ SOFTWARE.
     let autoNextMatchArmed = false;
     let lastEndScreenVisible = false;
     let endOfMatchActionRunning = false;
+    let targetHuntCanceledForGameID = "";
+    let targetHuntWorkId = 0;
+    function invalidateTargetHuntWork() {
+        targetHuntWorkId += 1;
+        clearTimeout(targetHuntStartTimer);
+        targetHuntStartTimer = null;
+    }
     let targetHuntStartedForGameID = "";
     let targetHuntStartTimer = null;
     let targetHuntDiscoveryPromise = null;
@@ -4291,13 +4507,59 @@ SOFTWARE.
     const CLAIM_REWARDS_BUTTON_WAIT_MS = 6000;
     const CLAIM_REWARDS_POST_CLICK_WAIT_MS = 3000;
 
+    function connectionErrorPausesAutomation(options = {}) {
+        return STATE.autoRecoverConnectionErrors === false && !options.manual && !hasManualAcquisition(options)
+            && Boolean(getVisibleConnectionError());
+    }
+
+    function isErrorOwnedRecovery(recovery) {
+        return Boolean(recovery?.options.connectionErrorRecovery || recovery?.owner === "connection-error"
+            || (recovery?.temporary && recovery.owner === "legacy"));
+    }
+    let connectionRecoveryPauseNotified = false;
+    // Retire automatic work at a visible OFF error; healthy independent and explicit manual searches keep authority.
+    function pauseConnectionErrorRecovery(reason, options = null) {
+        if (STATE.autoRecoverConnectionErrors !== false) return false;
+        const recovery = readJoinRecovery();
+        if (options ? hasManualAcquisition(options) : [activeSearchOptions, recovery?.options,
+            getValidJoinMarker()?.searchOptions].some(candidate => hasManualAcquisition(candidate))) return false;
+        const visibleError = Boolean(getVisibleConnectionError());
+        const ownsActive = activeSearchOptions.connectionErrorRecovery
+            || (visibleError && !activeSearchOptions.manual && overlay.classList.contains("searching"));
+        const ownsStored = isErrorOwnedRecovery(recovery) || (visibleError && recovery?.temporary);
+        if (visibleError) invalidateTargetHuntWork();
+        if (ownsActive) {
+            replaceActiveSearch("connection-error-recovery-disabled");
+            activeSearchOptions = normalizeSearchOptions({ ...activeSearchOptions, connectionErrorRecovery: false, recovery: false });
+        }
+        if (ownsStored) sessionStorage.removeItem(JOIN_RECOVERY_KEY);
+        if (playerPolicy.suspended?.connectionErrorRecovery || (visibleError && !playerPolicy.suspended?.manual)) playerPolicy.suspended = null;
+        if (ownsActive || ownsStored) {
+            temporaryLobbyNavigationAt = 0;
+            if (getValidJoinMarker()?.searchOptions?.connectionErrorRecovery) clearJoinMarker();
+            clearTimeout(pendingRelaunchTimer);
+            pendingRelaunchTimer = null;
+        }
+        if (!connectionRecoveryPauseNotified) {
+            connectionRecoveryPauseNotified = true;
+            emitDiagnostic("connection-recovery-paused", { reason, autoRecoverConnectionErrors: false });
+        }
+        return true;
+    }
+
     // Retry saved fallbacks before requesting another global lobby snapshot.
     async function resumeCandidateQueue(queue) {
+        if ((queue?.searchOptions?.connectionErrorRecovery || connectionErrorPausesAutomation())
+            && pauseConnectionErrorRecovery("cached-error-recovery", queue?.searchOptions || {})) return;
+        advanceManualAcquisition(queue?.searchOptions, "scan", readCurrentGameID() || "");
         stopMatchmakerWork();
-        activeSearchOptions = normalizeSearchOptions(queue?.searchOptions || getRetrySearchOptions());
+        activeSearchOptions = normalizeSearchOptions({ ...(queue?.searchOptions || getRetrySearchOptions()), manual: false, recovery: true });
+        initiatingReason = "cached-candidate-recovery";
         searchCanceled = false;
         searchRunId += 1;
         const runId = searchRunId;
+        ownManualAcquisitionScan(activeSearchOptions, runId);
+        emitDiagnostic("search-start", { reason: initiatingReason, markerAge: joinMarkerAge() });
         showSearchHUD(activeSearchOptions);
         const filters = buildFilterContext(activeSearchOptions);
         const joined = await joinFirstValidCandidate(queue.candidates, queue.pings, filters, runId, false);
@@ -4308,6 +4570,16 @@ SOFTWARE.
 
     // Continue matchmaking from saved candidates without rendering a transient notice.
     function relaunchMatchmaker(reason, queue = null) {
+        if (String(reason).startsWith("game-error-")) {
+            if (pauseConnectionErrorRecovery("game-error")) return;
+            const recovery = readJoinRecovery() || { fullCount: 0, rejected: [], options: getRetrySearchOptions() };
+            recovery.options = { ...recovery.options, manual: false, recovery: true, connectionErrorRecovery: true };
+            saveJoinRecovery(recovery);
+            if (queue) queue = { ...queue, searchOptions: { ...queue.searchOptions, manual: false, recovery: true, connectionErrorRecovery: true } };
+        }
+        lastRecoveryReason = String(reason).slice(0, 80);
+        emitDiagnostic("recovery", { reason: String(reason).slice(0, 80), markerAge: joinMarkerAge(),
+            recoveryOrigin: readJoinRecovery()?.origin || null });
         if (queue?.candidates?.length) {
             void resumeCandidateQueue(queue);
         } else if (String(reason).startsWith("game-error-")) {
@@ -4318,6 +4590,7 @@ SOFTWARE.
     }
 
     function showRecoveryAndRelaunch(message, reason, queue = null) {
+        if (String(reason).startsWith("game-error-") && pauseConnectionErrorRecovery("game-error")) return;
         if (pendingRelaunchTimer) return;
         queueRecoveryToast(message);
         showRecoveryToast(message);
@@ -4370,6 +4643,7 @@ SOFTWARE.
         if (playerCount >= minPlayers && playerCount <= maxPlayers) return false;
 
         const queue = takeValidCandidateQueue();
+        advanceManualAcquisition(marker.searchOptions, "retry", marker.gameID);
         clearJoinMarker();
         const message = playerCount < minPlayers ? "TOO FEW PLAYERS" : "TOO MANY PLAYERS";
         showRecoveryAndRelaunch(message, "force-player-count", queue);
@@ -4456,14 +4730,14 @@ SOFTWARE.
         const count = readOpponentPlayerCount();
         const enough = count !== null && count >= STATE.lowPlayerMinimum;
         if (!enough && !lowPlayerProtectionHolds(lowPlayerMonitor, Date.now(), enough)) return false;
-        replaceActiveSearch();
+        replaceActiveSearch("low-player-protected");
         lowPlayerMonitor.fired = false;
         lowPlayerMonitor.since = null;
         return true;
     }
 
     function checkLowPlayerCount(isIngame, endScreenVisible) {
-        const game = new URLSearchParams(window.location.search).get("game");
+        const game = readCurrentGameID();
         if (!STATE.lowPlayerCountEnabled || !game) { lowPlayerMonitor = null; return false; }
         const scoreboard = document.getElementById("centerLeaderDisplay");
         const roster = scoreboard ? { root: scoreboard, self: scoreboard.querySelector('.newLeaderNameM'), text: scoreboard.textContent } : null;
@@ -4484,7 +4758,7 @@ SOFTWARE.
         const monitor = lowPlayerMonitor;
         monitor.roster = roster;
         if (monitor.fired) return false;
-        if (endScreenVisible || endOfMatchActionRunning || pendingRelaunchTimer || pendingJoinGameID
+        if (pendingRelaunchTimer || pendingJoinGameID
             || overlay.classList.contains("searching") || readJoinRecovery()?.temporary || !isLobbyReady(isIngame)) {
             monitor.since = null; monitor.last = null;
             lowPlayerRosterBoundary = roster;
@@ -4551,9 +4825,10 @@ SOFTWARE.
                         const payload = await fetchJson(`https://matchmaker.krunker.io/game-info?game=${encodeURIComponent(game.gameID)}`, 950, null)
                             .catch(error => { registerMatchmakerBackoff(error); throw error; });
                         const fresh = parseGameRecord(payload, "game-info");
-                        if (!fresh || fresh.gameID !== game.gameID || !passesHardFilters(fresh, filters)
-                            || softFilterFailures(fresh, pool.pings, filters).length) throw new Error("Temporary lobby unavailable");
-                        return fresh;
+                        const currentFilters = quickFallbackFilters(buildFilterContext(options));
+                        if (!fresh || fresh.gameID !== game.gameID || !passesHardFilters(fresh, currentFilters)
+                            || softFilterFailures(fresh, pool.pings, currentFilters).length) throw new Error("Temporary lobby unavailable");
+                        return { game: fresh, pings: pool.pings };
                     })).catch(() => null),
                     new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })
                 ]);
@@ -4572,6 +4847,10 @@ SOFTWARE.
 
     // A short cached check precedes native matchmaking, never a second full scan.
     async function joinTemporaryLobby(recovery, nativeButton = null) {
+        recovery = { ...recovery, options: normalizeSearchOptions({ ...recovery.options, manual: false, recovery: true,
+            connectionErrorRecovery: Boolean(recovery.options?.connectionErrorRecovery || getVisibleConnectionError()) }) };
+        if ((recovery.options.connectionErrorRecovery || connectionErrorPausesAutomation())
+            && pauseConnectionErrorRecovery("temporary-error-recovery", recovery.options)) return;
         if (cancelProtectedLowPlayerSearch()) return;
         if (!getVisibleConnectionError() && playerPolicyBlocks(recovery.options)) return;
         // The previous destination failed. Its success/connecting notices are stale,
@@ -4579,37 +4858,56 @@ SOFTWARE.
         sessionStorage.removeItem(CONNECTION_TOAST_KEY);
         document.getElementById("turfConnectionToast")?.remove();
         document.getElementById("turfSearchFinishedNotification")?.remove();
+        advanceManualAcquisition(recovery.options, "retry", readCurrentGameID() || "");
+        saveJoinRecovery({ ...recovery, temporary: false });
         clearJoinMarker();
-        replaceActiveSearch();
+        replaceActiveSearch("temporary-lobby-handoff");
+        activeSearchOptions = recovery.options;
         const generation = searchRunId;
-        const candidate = await findQuickFallback(recovery.options);
+        const fallback = await findQuickFallback(recovery.options);
+        let candidate = fallback?.game;
         if (generation !== searchRunId) return;
+        if ((recovery.options.connectionErrorRecovery || connectionErrorPausesAutomation())
+            && pauseConnectionErrorRecovery("temporary-error-recovery", recovery.options)) return;
         if (cancelProtectedLowPlayerSearch()) return;
         updatePlayerPolicy(true);
         if (generation !== searchRunId) return;
         if (!getVisibleConnectionError() && playerPolicyBlocks(recovery.options)) return;
         stopMatchmakerWork();
+        if (candidate) {
+            const currentFilters = quickFallbackFilters(buildFilterContext(recovery.options));
+            if (!passesHardFilters(candidate, currentFilters) || softFilterFailures(candidate, fallback.pings, currentFilters).length) candidate = null;
+        }
         // Without stored recovery the next page could not restore the filters, so search with them here instead.
-        if (!saveJoinRecovery({ ...recovery, fullCount: 0, temporary: true })) {
+        const current = readCurrentGameID();
+        const origin = { gameID: safeDiagnosticGameID(current), destination: safeDiagnosticGameID(candidate?.gameID),
+            handoff: candidate ? "candidate" : "native" };
+        advanceManualAcquisition(recovery.options, "temporary", origin.destination, origin);
+        if (!saveJoinRecovery({ ...recovery, origin, fullCount: 0, temporary: true })) {
             triggerMatchmaker("temporary-lobby-unsaved", { ...recovery.options, background: true });
             return;
         }
         temporaryLobbyNavigationAt = Date.now();
         if (candidate) {
+            lastJoinedGameID = safeDiagnosticGameID(candidate.gameID);
             // The temporary lobby ignores the map filter by design; the background search restores it.
             emitDiagnostic("join", { path: "temporary-lobby-candidate", gameID: candidate.gameID, map: candidate.map,
+                joinedGameID: safeDiagnosticGameID(candidate.gameID), recoveryOrigin: origin,
                 mode: candidate.gamemode, players: candidate.playerCount, timeLeft: candidate.remainingTime, ...describeMapFilter(recovery.options) });
             window.location.assign(`https://krunker.io/?game=${candidate.gameID}`);
             return;
         }
-        const current = new URLSearchParams(window.location.search).get("game");
         emitDiagnostic("join", { path: "krunker-matchmaker", gameID: "", map: "", excluded: current || "",
+            joinedGameID: "", recoveryOrigin: origin,
             ...describeMapFilter(recovery.options) });
         if (nativeButton?.isConnected && isElementActuallyVisible(nativeButton)) {
             try {
                 nativeButton.click();
                 // If the native handler is broken or navigation is blocked, avoid staying stuck.
                 setTimeout(() => {
+                    if (generation !== searchRunId) return;
+                    if ((recovery.options.connectionErrorRecovery || connectionErrorPausesAutomation())
+                        && pauseConnectionErrorRecovery("delayed-error-fallback", recovery.options)) return;
                     if (generation === searchRunId && getVisibleConnectionError()) {
                         window.location.assign(`https://krunker.io/${current ? `?exclude=${encodeURIComponent(current)}` : ""}`);
                     }
@@ -4624,25 +4922,44 @@ SOFTWARE.
     function resumeAfterTemporaryLobby(isIngame) {
         const recovery = readJoinRecovery();
         if (!recovery?.temporary) return false;
+        if ((isErrorOwnedRecovery(recovery) || connectionErrorPausesAutomation())
+            && pauseConnectionErrorRecovery("persisted-error-recovery", recovery.options)) return false;
         // Only the next page resumes; if the navigation never happens, this page takes over after the timeout.
         if (temporaryLobbyHandoffPending()) return true;
-        const current = new URLSearchParams(window.location.search).get("game");
+        const current = readCurrentGameID();
+        // A cached handoff has a known destination. A local marker belongs only to its current lobby.
+        // Native matchmaking chooses the destination itself; explicit Turf selection replaces that marker.
+        if (recovery.origin?.destination && current !== recovery.origin.destination
+            && !(temporaryLobbyNavigationAt && current === recovery.origin.gameID)) {
+            emitDiagnostic("recovery-discarded", { reason: "different-destination", recoveryOrigin: recovery.origin,
+                recoveryAge: Math.max(0, Date.now() - recovery.updatedAt) });
+            sessionStorage.removeItem(JOIN_RECOVERY_KEY);
+            retireManualAcquisition();
+            return false;
+        }
         // No scan is running while native matchmaking is still joining the filler.
         // The actual background search below owns its HUD and visibility settings.
         const timedOut = Date.now() - recovery.updatedAt >= 15000;
         if ((!current || document.readyState !== "complete" || !isLobbyReady(isIngame)) && !timedOut) return true;
         // Keep the pending search while the whitelist blocks it; consuming it now would drop it for good.
-        if (playerPolicyBlocks({ ...recovery.options, background: true, recovery: true })) return true;
+        const options = { ...recovery.options, manual: false, background: true, recovery: true };
+        if (playerPolicyBlocks(options)) return true;
         if (temporaryLobbyNavigationAt === TEMPORARY_LOBBY_TAKEN_OVER) return true;
         if (temporaryLobbyNavigationAt > 0) {
             // This page's navigation never committed. Search here, but keep the recovery so a late navigation
             // still resumes on the next page; a successful join replaces it anyway.
             temporaryLobbyNavigationAt = TEMPORARY_LOBBY_TAKEN_OVER;
-            triggerMatchmaker("temporary-lobby-ready", { ...recovery.options, background: true, recovery: true });
+            emitDiagnostic("recovery", { reason: "temporary-lobby-takeover", recoveryOrigin: recovery.origin,
+                recoveryAge: Math.max(0, Date.now() - recovery.updatedAt) });
+            // Keep temporary recovery for a late navigation; the active scan takes ownership below.
+            triggerMatchmaker("temporary-lobby-ready", options);
             return true;
         }
+        advanceManualAcquisition(options, "retry", current || "");
         saveJoinRecovery({ ...recovery, temporary: false });
-        triggerMatchmaker("temporary-lobby-ready", { ...recovery.options, background: true, recovery: true });
+        emitDiagnostic("recovery", { reason: "temporary-lobby-ready", recoveryOrigin: recovery.origin,
+            recoveryAge: Math.max(0, Date.now() - recovery.updatedAt) });
+        triggerMatchmaker("temporary-lobby-ready", options);
         return true;
     }
 
@@ -4657,10 +4974,12 @@ SOFTWARE.
         if ((!isFull && !isCancelled && !isMissing && !isBadServer) || pendingRelaunchTimer) return false;
         const recovery = readJoinRecovery();
         const marker = getValidJoinMarker() || (recovery?.temporary ? {
-            gameID: new URLSearchParams(window.location.search).get("game"), searchOptions: recovery.options
+            gameID: readCurrentGameID(), searchOptions: recovery.options
         } : null);
         if (!marker) return false;
+        if (pauseConnectionErrorRecovery("game-error", marker.searchOptions)) return true;
         const queue = takeValidCandidateQueue();
+        advanceManualAcquisition(marker.searchOptions, "retry", marker.gameID);
         clearJoinMarker();
         const next = recovery || { fullCount: 0, rejected: [], options: marker.searchOptions || getRetrySearchOptions() };
         next.options = marker.searchOptions || next.options;
@@ -4719,18 +5038,24 @@ SOFTWARE.
     }
 
     function checkGameEndOrErrorState() {
+        if (STATE.autoRecoverConnectionErrors === false && (activeSearchOptions.connectionErrorRecovery || isErrorOwnedRecovery(readJoinRecovery()) || getVisibleConnectionError())) pauseConnectionErrorRecovery("pending-error-recovery");
         // The page leaving for a temporary lobby must not react to its old lobby's messages.
         if (temporaryLobbyHandoffPending()) return false;
         const screen = getVisibleConnectionError();
         if (screen) {
+            if (pauseConnectionErrorRecovery("visible-lost-connection")) return true;
             if (handledConnectionScreen !== screen) {
                 handledConnectionScreen = screen;
                 const previous = readJoinRecovery();
-                const current = new URLSearchParams(window.location.search).get("game");
+                const current = readCurrentGameID();
                 const recovery = { ...(previous || { fullCount: 0, rejected: [] }), temporary: false,
-                    options: previous?.options || getRetrySearchOptions() };
+                    options: normalizeSearchOptions({ ...(previous?.options || getRetrySearchOptions()), manual: false, recovery: true, connectionErrorRecovery: true }) };
+                lastRecoveryReason = "visible-lost-connection";
+                emitDiagnostic("recovery", { reason: "visible-lost-connection", autoSearchAfterMatch: Boolean(STATE.autoSearchAfterMatch),
+                    markerAge: joinMarkerAge(), recoveryOrigin: previous?.origin || null });
                 if (current) recovery.rejected = [...recovery.rejected.filter(item => item.id !== current),
                     { id: current, until: Date.now() + REJECTED_LOBBY_MS }];
+                advanceManualAcquisition(previous?.options, "retry", current || "");
                 saveJoinRecovery(recovery);
                 const button = [...screen.querySelectorAll('.instructionsTab[onclick]')]
                     .find(element => /\bbackToOrigin\s*\(\s*\)/.test(element.getAttribute('onclick') || ''));
@@ -4839,16 +5164,18 @@ SOFTWARE.
 
     // Recover target-hunt state for a manually joined or reloaded Turf Wars lobby.
     function discoverCurrentTargetHuntSession(isIngame) {
-        const currentGameID = new URLSearchParams(window.location.search).get("game");
-        if (!isIngame || !currentGameID || !getTargetHuntMaps().length || targetHuntDiscoveryPromise) return false;
+        const currentGameID = readCurrentGameID();
+        if (!isIngame || !currentGameID || !getTargetHuntMaps().length || targetHuntDiscoveryPromise || connectionErrorPausesAutomation()) return false;
         if (targetHuntDiscoveryGameID === currentGameID && Date.now() < targetHuntDiscoveryRetryAt) return false;
 
         targetHuntDiscoveryGameID = currentGameID;
         targetHuntDiscoveryRetryAt = Date.now() + TARGET_HUNT_DISCOVERY_RETRY_MS;
+        const workId = targetHuntWorkId;
         targetHuntDiscoveryPromise = fetchCurrentLobbyForTargetHunt(currentGameID)
             .then(game => {
-                const activeGameID = new URLSearchParams(window.location.search).get("game");
-                if (!game || activeGameID !== currentGameID || !getTargetHuntMaps().length) return null;
+                const activeGameID = readCurrentGameID();
+                if (!game || workId !== targetHuntWorkId || targetHuntCanceledForGameID === currentGameID
+                    || activeGameID !== currentGameID || !getTargetHuntMaps().length) return null;
                 targetHuntDiscoveryRetryAt = 0;
                 return storeTargetHuntSession(game, "fallback");
             })
@@ -4860,7 +5187,9 @@ SOFTWARE.
 
     // Start a silent target-map hunt after the current Turf Wars lobby is identified.
     function scheduleTargetMapHunt(isIngame, endScreenVisible) {
-        if (!isIngame || endOfMatchActionRunning || endScreenVisible) return false;
+        if (!isIngame || endOfMatchActionRunning || endScreenVisible || temporaryLobbyHandoffPending() || connectionErrorPausesAutomation()) return false;
+        const currentGameID = readCurrentGameID();
+        if (currentGameID && targetHuntCanceledForGameID === currentGameID) return false;
         const session = getValidTargetHuntSession();
         const selectedTargetMaps = getTargetHuntMaps();
         if (!selectedTargetMaps.length) return false;
@@ -4874,9 +5203,12 @@ SOFTWARE.
         if (targetHuntStartedForGameID === session.gameID || targetHuntStartTimer) return false;
         if (overlay.classList.contains("searching")) return false;
 
-        targetHuntStartedForGameID = session.gameID;
+        const workId = targetHuntWorkId;
+        const generation = searchRunId;
         targetHuntStartTimer = setTimeout(() => {
             targetHuntStartTimer = null;
+            if (workId !== targetHuntWorkId || generation !== searchRunId || temporaryLobbyHandoffPending()
+                || targetHuntCanceledForGameID === session.gameID) return;
             const freshSession = getValidTargetHuntSession();
             const freshTargetMaps = getPendingTargetHuntMaps(freshSession);
             if (!freshSession || freshSession.gameID !== session.gameID
@@ -4885,6 +5217,12 @@ SOFTWARE.
                 targetHuntStartedForGameID = "";
                 return;
             }
+            if (connectionErrorPausesAutomation()) {
+                pauseConnectionErrorRecovery("delayed-target-error-pause");
+                return;
+            }
+            if (playerPolicyBlocks({ manual: false })) return;
+            targetHuntStartedForGameID = session.gameID;
             triggerMatchmaker("target-map-background", {
                 purpose: "target",
                 targetMaps: freshTargetMaps,
@@ -4901,7 +5239,7 @@ SOFTWARE.
             targetHuntStartTimer = null;
         }
         if (activeSearchOptions.purpose === "target" && overlay.classList.contains("searching")) {
-            replaceActiveSearch();
+            replaceActiveSearch("target-hunt-fallback");
             return true;
         }
         return false;
@@ -4920,8 +5258,9 @@ SOFTWARE.
         const isCurrent = () => window.location.href === sessionURL
             && searchRunId === endSearchRunId
             && endScreen === getEl("endUI") && isElementActuallyVisible(endScreen)
-            && !overlay.classList.contains("searching");
-        const stopReason = () => window.location.href !== sessionURL ? `url-changed:${window.location.search}`
+            && !connectionErrorPausesAutomation() && !overlay.classList.contains("searching");
+        const stopReason = () => connectionErrorPausesAutomation() ? "connection-error-paused"
+            : window.location.href !== sessionURL ? `url-changed:${window.location.search}`
             : searchRunId !== endSearchRunId ? "another-search"
                 : endScreen !== getEl("endUI") || !isElementActuallyVisible(endScreen) ? "end-screen-closed"
                     : overlay.classList.contains("searching") ? "already-searching" : "";
@@ -4984,7 +5323,19 @@ SOFTWARE.
         return true;
     }
 
+    // Successful active play retires join-only authority independently of background-search permission.
+    function retireSuccessfulJoinAuthority(isIngame) {
+        if (!isIngame || (STATE.forcePlayerCount && !forcePlayerCountChecked) || getVisibleConnectionError()) return;
+        if (!getValidJoinMarker()) return;
+        emitDiagnostic("join-confirmed", { markerAge: joinMarkerAge() });
+        retireManualAcquisition();
+        sessionStorage.removeItem(JOIN_RECOVERY_KEY);
+        clearJoinMarker();
+        updateRejectionWatch();
+    }
+
     function runIngameChecks() {
+        if (STATE.autoRecoverConnectionErrors === false && (activeSearchOptions.connectionErrorRecovery || isErrorOwnedRecovery(readJoinRecovery()) || getVisibleConnectionError())) pauseConnectionErrorRecovery("pending-error-recovery");
         mountRuntimeUI();
         syncPlayerListButtons();
         syncTabPlayerBadges();
@@ -4999,14 +5350,14 @@ SOFTWARE.
                 handledConnectionScreen = null;
             } else resumeAfterTemporaryLobby(false);
         }
-        if (checkGameEndOrErrorState()) return;
         const inst = getEl('instructions'), login = getEl('windowHolder'), mainUI = getEl('inGameUI');
-        const isIngame = !!document.pointerLockElement || ((!inst || inst.offsetHeight === 0) && (!login || login.offsetHeight === 0) && (mainUI && mainUI.offsetHeight > 0));
-
+        const isIngame = !getVisibleConnectionError() && (!!document.pointerLockElement || ((!inst || inst.offsetHeight === 0) && (!login || login.offsetHeight === 0) && (mainUI && mainUI.offsetHeight > 0)));
+        retireSuccessfulJoinAuthority(isIngame);
         if (isIngame !== lastIsIngame) {
             if (mBtn) mBtn.style.display = isIngame ? "none" : "flex";
             lastIsIngame = isIngame;
         }
+        if (checkGameEndOrErrorState()) return;
         const policyBlocked = updatePlayerPolicy();
         // Returning from a temporary lobby is held only by a confirmed whitelisted player (see playerPolicyBlocks).
         if (readJoinRecovery()?.temporary && !playerPolicy.held) resumeAfterTemporaryLobby(isIngame);
@@ -5017,6 +5368,8 @@ SOFTWARE.
         updateRejectionWatch();
         checkGameEndOrErrorState();
         checkForcedPlayerCount(isIngame);
+        // Force Player Count may have completed during this tick.
+        retireSuccessfulJoinAuthority(isIngame);
         const recovering = resumeAfterTemporaryLobby(isIngame);
         const lowPlayerSearchStarted = checkLowPlayerCount(isIngame, endScreenVisible);
         if (!recovering && !lowPlayerSearchStarted) {
@@ -5431,6 +5784,24 @@ SOFTWARE.
             setInterval(() => void checkForUpdates(), UPDATE_CHECK_INTERVAL_MS);
         }, 2000);
     };
+    Object.defineProperty(window, "__turfDebug", { configurable: true, value: Object.freeze({
+        build: DEBUG_BUILD,
+        version: SCRIPT_VERSION,
+        snapshot: () => ({ build: DEBUG_BUILD, runId: searchRunId, selectionId, reason: initiatingReason,
+            version: SCRIPT_VERSION, autoRecoverConnectionErrors: Boolean(STATE.autoRecoverConnectionErrors),
+            clickedGameID: lastClickedGameID, joinedGameID: lastJoinedGameID,
+            recoveryReason: lastRecoveryReason, playerPolicyKnown: Boolean(playerPolicy.known), playerPolicyHeld: Boolean(playerPolicy.held),
+            searching: overlay.classList.contains("searching"), canceled: searchCanceled,
+            filters: debugFilterSnapshot(), filterRevision,
+            options: { purpose: activeSearchOptions.purpose, background: Boolean(activeSearchOptions.background),
+                manual: Boolean(activeSearchOptions.manual), recovery: Boolean(activeSearchOptions.recovery),
+                connectionErrorRecovery: Boolean(activeSearchOptions.connectionErrorRecovery) },
+            recovery: (() => { const recovery = readJoinRecovery(); return recovery ? {
+                temporary: recovery.temporary, origin: recovery.origin, fullCount: recovery.fullCount,
+                age: Math.max(0, Date.now() - recovery.updatedAt) } : null; })(),
+            markerAge: joinMarkerAge(), targetTimerPending: Boolean(targetHuntStartTimer),
+            handoffPending: temporaryLobbyHandoffPending(), forcePlayerCountChecked })
+    }) });
     if (document.body) {
         init();
     } else {

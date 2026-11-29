@@ -1,18 +1,26 @@
-# Turf Matchmaking 1.7.3
+# Turf Matchmaking 1.7.4
 
-Added the Halloween event.
+More reliable searching and recovery, plus a new setting for connection errors.
 
 ## What's new
 
-- **Halloween event:** the **Trick or Treat** mode and the **Candy Heist** map are in the filters, so you can search for event lobbies only. **Zombies** is also selectable.
-- **Empty lobbies:** set Min Players to 0 (and Max Players to 0) to find empty lobbies, for example to have an event map to yourself.
-- **New maps:** Barnyard, Arena, Stockade, Frontier and Piazza are in the map filter.
-- **Fix:** after a rejected lobby, Turf could leave you on a map you did not select. It now always continues the search with your filters.
-- Newer modes Turf does not know yet show as "Mode #N" in the lobby list instead of being hidden.
+- **Auto Recover Connection Errors** (M > Match > After Match), ON by default, same as before. With it OFF, Turf stays on a Lost Connection screen instead of searching on its own. A search you started with F3 or Find Game still retries failed joins until you are in a lobby.
+- **The lobby you click is the lobby you join.** Turf no longer swaps in a different lobby, and if you click twice, the last click wins.
+- Filter changes made during a search are used for the final check before joining.
+- **Cancel** stops everything, including a target map hunt that was about to start.
+- Automatic retries respect a whitelist hold; only your own search overrides it.
+- Holding the search hotkey no longer starts repeated searches.
+
+## Fixes
+
+- A full browser storage could stop Turf from joining a matching lobby. Joining now works anyway.
+- Short notification colors such as `#F00` are kept after a reload.
+- Target Map Hunting could stop starting after an interrupted attempt.
+- Target Map Hunting shows plain **HUNTING** again, without the map name.
 
 ## Updating
 
 - **Kute:** updates automatically. The new version starts on your next reload. If you turned Automatic Updates off, use **M > Settings > Script Updates > Install Update**.
-- **Other clients (Crankshaft, Glorp, KCC) and userscript managers:** download `TurfMatchMaking1.7.3.js`, install it and disable or remove the old version, then reload.
+- **Other clients (Crankshaft, Glorp, KCC) and userscript managers:** download `TurfMatchMaking1.7.4.js`, install it and disable or remove the old version, then reload.
 
 Settings, presets and player lists are kept.
