@@ -1,0 +1,69 @@
+# Full features list
+
+Everything in the Turf Matchmaking menu. Press **M** in game to open it.
+
+- **Match**
+  - **Server Browser on Cancel** - Opens the Krunker server browser after cancelling a search.
+  - **Hotkeys**
+    - Search Hotkey
+    - Cancel Hotkey
+    - Disable Search Hotkey
+    - **Double-Press Search Hotkey** - Requires two presses within 1.5 seconds to prevent accidental searches.
+  - **Lobby Requirements**
+    - Min Players
+    - Max Players
+    - Min Match Remaining
+    - Max Server Ping
+  - **Lobby Selection**
+    - Auto-Join Best Match
+    - Selection Priority (Lowest Ping / Most Players)
+    - **Randomize Similar Lobbies** - Picks randomly among lobbies within 20 ms and 2 players of the best one.
+    - **Preferred Map Order** - Ranks selected maps; unselected maps stay excluded.
+    - Prioritize Game Type
+    - Avoid Lobbies With 1 Slot Left
+    - Avoid Past Lobbies
+      - **Lobbies to Remember** - Sets how many recent lobbies are skipped.
+  - **Hunting**
+    - **Server Hunting** - Keeps checking the closest live lobbies until one matches the filters.
+    - **Target Map Hunting** - Plays filler maps while hunting the selected Turf Wars maps in the background.
+  - **After Match**
+    - Double XP
+    - Auto Claim Rewards
+    - **Auto Search After Match** - Starts a new filtered search when the match ends.
+    - **Auto Recover Connection Errors** - OFF stays on Lost Connection instead of searching by itself.
+  - **Interface**
+    - **Compact Search Status** - Shows the search as a small notification instead of a popup.
+  - **Regions**
+    - **None Selected** - Allows all regions.
+  - **Game Modes, Maps**
+    - **Turf Wars** - Selects Sandstorm, Burg and Subzero with Free for All and Team Deathmatch.
+    - None
+    - All
+    - Select Preset
+    - Load
+    - **Save** - Saves the selected regions, modes and maps.
+    - Delete
+  - **Player Count**
+    - **Matchmaker Player Count** - Includes active players, spectators and other connected sessions.
+    - **Force Player Count** - Checks the real player count once after joining and switches lobby if it is outside your range.
+    - **Low Player Count** - Switches lobby if there are too few opponents for the set time.
+      - Minimum Opponents
+      - Wait Time
+      - **Stay If** - Keeps you in the lobby while kills, KDR, time left or score gap to TOP 1 meet your condition.
+  - **Player Blacklist** - Switches lobby when a listed player is present.
+  - **Player Whitelist** - Pauses automatic lobby changes while a listed player is present.
+    - **B / W Buttons** - Add players straight from the Alt player list.
+  - Find Game
+- **Extensions**
+  - **CSS** - Loads your own CSS file.
+  - **JavaScript** - Loads your own JS file on every game load.
+- **Settings**
+  - **Automatic Updates** - Installs new versions on your next reload (Kute).
+  - Check for Updates
+  - GUI Gradient
+  - **Notifications** (Connection, Searching, Lobby Rejection)
+    - Color
+    - Position
+    - Duration
+    - Test
+    - Reset

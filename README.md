@@ -51,6 +51,8 @@ Open the [raw script](https://raw.githubusercontent.com/Xcape53/TurfMatchMaking/
 | **Customizable**   | Your colors, hotkeys, notifications, CSS and JavaScript                         |
 | **Auto-updates**   | New versions install automatically in Kute after **F5**                         |
 
+**[Full features list](FEATURES.md)**
+
 
 
 ## How to use
