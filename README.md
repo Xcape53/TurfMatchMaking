@@ -17,7 +17,7 @@
 
 
 
-<h3 align="center"><a href=https://piotrjeleniewicz.com/turf-demo/"><ins>DEMO</ins></a></h3>
+<h3 align="center"><a href="https://piotrjeleniewicz.com/turf-demo/"><ins>DEMO</ins></a></h3>
 <p align="center">
 <img height="300" src="docs/Turf-Matchmaker-GUI-div.png" alt="Demo">
 </p>
